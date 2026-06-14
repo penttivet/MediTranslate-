@@ -1,4 +1,4 @@
-from flask import Flask, render_template_string, request, jsonify, session, redirect, url_for
+from flask import Flask, render_template_string, request, jsonify, session, redirect, url_for, Response
 import requests
 import os
 import sqlite3
@@ -10,6 +10,8 @@ app.secret_key = os.environ.get("SECRET_KEY", secrets.token_hex(32))
 
 OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY")
 ANTHROPIC_API_KEY = os.environ.get("ANTHROPIC_API_KEY")
+ELEVENLABS_API_KEY = os.environ.get("ELEVENLABS_API_KEY")
+ELEVENLABS_VOICE_ID = os.environ.get("ELEVENLABS_VOICE_ID")
 
 def get_db():
     db = sqlite3.connect('users.db')
@@ -114,6 +116,8 @@ HTML = (
     '.status { text-align: center; color: #666; font-size: 13px; margin-top: 10px; min-height: 20px; }'
     '.main-btn { width: 100%; padding: 13px; border: none; border-radius: 8px; background: #1a8a5a; color: white; cursor: pointer; font-weight: 700; margin-bottom: 10px; font-size: 15px; }'
     '.main-btn:disabled { opacity: 0.5; cursor: not-allowed; }'
+    '.speak-btn { width: 100%; padding: 10px; border: 2px solid #1a8a5a; border-radius: 8px; background: white; color: #1a8a5a; cursor: pointer; font-weight: 600; margin-bottom: 10px; font-size: 14px; display: none; }'
+    '.speak-btn:hover { background: #1a8a5a; color: white; }'
     '.download-btn { width: 100%; padding: 10px; border: 2px solid #2ed573; border-radius: 8px; background: white; color: #2ed573; cursor: pointer; font-weight: 600; margin-bottom: 10px; font-size: 14px; }'
     '.clear-btn { width: 100%; padding: 10px; border: 2px solid #ddd; border-radius: 8px; background: white; color: #999; cursor: pointer; font-weight: 600; margin-bottom: 10px; font-size: 14px; }'
     '.result { background: #f5f5f5; padding: 15px; border-radius: 8px; margin-top: 10px; display: none; }'
@@ -141,6 +145,7 @@ HTML = (
     '<div class="status" id="status">Click to record</div>'
     '</div>'
     '<button class="main-btn" id="submit_btn" onclick="process()" disabled>Translate</button>'
+    '<button class="speak-btn" id="speak_btn" onclick="speakTranslation()">🔊 Speak Translation</button>'
     '<button class="download-btn" id="download_btn" onclick="downloadAndClear()" style="display:none">Download and Save</button>'
     '<button class="clear-btn" onclick="clearAll()">Clear</button>'
     '<div id="result" class="result">'
@@ -164,6 +169,7 @@ HTML = (
     '</div></div>'
     '<script>'
     'var mediaRecorder, audioChunks = [], isRecording = false, recordedAudio = null, selectedLang = "ar";'
+    'var lastTranslation = "";'
     'function setLang(lang) {'
     '  selectedLang = lang;'
     '  document.querySelectorAll(".lang-btn").forEach(function(el) { el.classList.remove("active"); });'
@@ -218,12 +224,34 @@ HTML = (
     '    var translateRes = await fetch("/translate", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: transcribeData.text, lang: selectedLang }) });'
     '    var translateData = await translateRes.json();'
     '    if (!translateRes.ok) throw new Error(translateData.error);'
+    '    lastTranslation = translateData.translation;'
     '    if (selectedLang === "ar") { appendText("text_ar", transcribeData.text); appendText("translation_en", translateData.translation); }'
     '    else { appendText("text_en", transcribeData.text); appendText("translation_ar", translateData.translation); }'
     '    document.getElementById("result").classList.add("show");'
     '    document.getElementById("download_btn").style.display = "block";'
+    '    document.getElementById("speak_btn").style.display = "block";'
+    '    speakTranslation();'
     '  } catch(e) { alert("Error: " + e.message); }'
     '  finally { btn.disabled = false; btn.textContent = "Translate"; }'
+    '}'
+    'async function speakTranslation() {'
+    '  if (!lastTranslation) return;'
+    '  var btn = document.getElementById("speak_btn");'
+    '  btn.textContent = "🔊 Speaking...";'
+    '  btn.disabled = true;'
+    '  try {'
+    '    var res = await fetch("/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text: lastTranslation }) });'
+    '    if (!res.ok) throw new Error("TTS failed");'
+    '    var blob = await res.blob();'
+    '    var url = URL.createObjectURL(blob);'
+    '    var audio = document.createElement("audio");'
+    '    audio.src = url;'
+    '    audio.setAttribute("playsinline", "true");'
+    '    document.body.appendChild(audio);'
+    '    audio.onended = function() { URL.revokeObjectURL(url); document.body.removeChild(audio); btn.textContent = "🔊 Speak Translation"; btn.disabled = false; };'
+    '    audio.onerror = function() { btn.textContent = "🔊 Speak Translation"; btn.disabled = false; };'
+    '    audio.play();'
+    '  } catch(e) { btn.textContent = "🔊 Speak Translation"; btn.disabled = false; alert("TTS error: " + e.message); }'
     '}'
     'function downloadAndClear() {'
     '  var title = document.getElementById("session_title").value || "session";'
@@ -250,9 +278,11 @@ HTML = (
     '  document.getElementById("result").classList.remove("show");'
     '  document.getElementById("submit_btn").disabled = true;'
     '  document.getElementById("download_btn").style.display = "none";'
+    '  document.getElementById("speak_btn").style.display = "none";'
     '  document.getElementById("status").textContent = "Click to record";'
     '  document.getElementById("record_btn").innerHTML = "&#127908;";'
     '  recordedAudio = null;'
+    '  lastTranslation = "";'
     '}'
     '</script></body></html>'
 )
@@ -269,11 +299,9 @@ def home():
 def login():
     if request.method == 'GET':
         return render_template_string(LOGIN_HTML, error=None, success=None, show_register=False)
-
     action = request.form.get('action')
     email = request.form.get('email', '').strip().lower()
     password = request.form.get('password', '')
-
     if action == 'register':
         name = request.form.get('name', '').strip()
         if len(password) < 6:
@@ -288,7 +316,6 @@ def login():
             return render_template_string(LOGIN_HTML, error='Email already registered', success=None, show_register=True)
         finally:
             db.close()
-
     elif action == 'login':
         db = get_db()
         user = db.execute('SELECT * FROM users WHERE email = ? AND password = ?',
@@ -305,6 +332,28 @@ def login():
 def logout():
     session.clear()
     return redirect(url_for('login'))
+
+
+@app.route('/tts', methods=['POST'])
+def tts():
+    if 'user_id' not in session:
+        return jsonify({'error': 'Not authenticated'}), 401
+    try:
+        data = request.json
+        text = data.get('text', '')
+        if not text:
+            return jsonify({'error': 'No text'}), 400
+        r = requests.post(
+            f'https://api.elevenlabs.io/v1/text-to-speech/{ELEVENLABS_VOICE_ID}',
+            headers={'xi-api-key': ELEVENLABS_API_KEY, 'Content-Type': 'application/json'},
+            json={'text': text, 'model_id': 'eleven_multilingual_v2', 'voice_settings': {'stability': 0.5, 'similarity_boost': 0.75}},
+            timeout=30
+        )
+        if r.status_code != 200:
+            return jsonify({'error': 'TTS failed'}), 500
+        return Response(r.content, mimetype='audio/mpeg')
+    except Exception as e:
+        return jsonify({'error': str(e)}), 500
 
 
 @app.route('/transcribe', methods=['POST'])
@@ -370,9 +419,7 @@ ADMIN_HTML = (
     'th { background: #0f3460; padding: 12px 15px; text-align: left; font-size: 12px; text-transform: uppercase; color: #2ed573; }'
     'td { padding: 12px 15px; border-bottom: 1px solid #1a2a4a; font-size: 14px; }'
     'tr:last-child td { border-bottom: none; }'
-    'tr:hover td { background: rgba(46,213,115,0.05); }'
     '.delete-btn { background: #ff4757; color: white; border: none; padding: 5px 12px; border-radius: 6px; cursor: pointer; font-size: 12px; font-weight: 600; }'
-    '.delete-btn:hover { background: #ff3742; }'
     '.count { background: #0f3460; padding: 10px 15px; border-radius: 8px; display: inline-block; margin-bottom: 20px; font-size: 13px; }'
     '.count span { color: #2ed573; font-weight: 700; font-size: 18px; }'
     '</style></head><body>'
