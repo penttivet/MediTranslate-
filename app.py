@@ -230,7 +230,6 @@ HTML = (
     '    document.getElementById("result").classList.add("show");'
     '    document.getElementById("download_btn").style.display = "block";'
     '    document.getElementById("speak_btn").style.display = "block";'
-    '    speakTranslation();'
     '  } catch(e) { alert("Error: " + e.message); }'
     '  finally { btn.disabled = false; btn.textContent = "Translate"; }'
     '}'
