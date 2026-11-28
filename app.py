@@ -392,12 +392,20 @@ def translate():
         r = requests.post(
             'https://api.anthropic.com/v1/messages',
             headers={'x-api-key': ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01'},
-            json={'model': 'claude-sonnet-5-5', 'max_tokens': 1000, 'messages': [{'role': 'user', 'content': prompt}]},
+            json={'model': 'claude-sonnet-5-5', 'max_tokens': 2000, 'messages': [{'role': 'user', 'content': prompt}]},
             timeout=30
         )
         if r.status_code != 200:
-            return jsonify({'error': 'Translation failed'}), 500
-        return jsonify({'translation': r.json()['content'][0]['text'].strip()})
+            return jsonify({'error': 'Translation failed (Claude ' + str(r.status_code) + '): ' + r.text[:300]}), 500
+        result = r.json()
+        # Kootaan vain tekstilohkot (uudet mallit voivat palauttaa muitakin lohkoja)
+        translation = '\n'.join(
+            b.get('text', '') for b in result.get('content', []) if b.get('type') == 'text'
+        ).strip()
+        if not translation:
+            return jsonify({'error': 'Translation failed: no text in Claude response (stop_reason: '
+                            + str(result.get('stop_reason')) + ')'}), 500
+        return jsonify({'translation': translation})
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
